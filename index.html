@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#161f1b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>PDD 40/40 — Personal Trainer</title>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<aside class="rail">
+  <a href="#home" class="brand"><img src="icon.svg" width="42" height="42" alt=""><span>PDD <b>40/40</b><small>Personal Trainer</small></span></a>
+  <nav aria-label="Разделы" id="nav"></nav>
+  <div class="rail-foot">ПДД Казахстана <span>KZ</span></div>
+</aside>
+<div class="frame">
+  <header class="top"><div class="breadcrumb">Подготовка к экзамену <span> / </span> <strong id="section">Главная</strong></div><button class="quiet" id="theme" aria-label="Переключить светлую и тёмную тему">Тема</button></header>
+  <main id="main" tabindex="-1"><p>Загружаем базу вопросов…</p></main>
+  <p id="status" class="status" role="status"></p>
+</div>
+<dialog id="modal"><form method="dialog"><button class="quiet close" autofocus>Закрыть</button></form><div id="modal-content"></div></dialog>
+</body>
+</html>
