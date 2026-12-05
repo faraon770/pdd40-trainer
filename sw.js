@@ -1,5 +1,5 @@
-const CACHE='pdd40-v2'
-const shell=['./','index.html','style.css','app.js','engine.js','storage.js','settings.js','questions.json','visual.json','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png']
+const CACHE='pdd40-v3'
+const shell=['./','index.html','style.css','app.js','engine.js','storage.js','settings.js','vision.js','reminder.js','questions.json','visual.json','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png']
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(CACHE)

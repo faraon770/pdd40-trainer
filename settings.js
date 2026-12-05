@@ -1,3 +1,5 @@
+import { visionView, visionAction } from './vision.js'
+import { reminderView, reminderAction } from './reminder.js'
 import { validateImport, normalizedQuestion } from './engine.js'
 export const categories = ['Общие положения ПДД','Обязанности водителей','Дорожные знаки','Дополнительные таблички','Дорожная разметка','Светофоры','Регулировщик','Перекрёстки','Приоритет движения','Трамваи','Маневрирование','Перестроение','Обгон','Скоростные ограничения','Остановка и стоянка','Железнодорожные переезды','Автомагистрали','Жилые зоны','Буксировка','Перевозка пассажиров','Перевозка грузов','Технические неисправности','Световые приборы','Первая помощь','Безопасность движения','Числовые нормативы']
 const pull = (name, data) => {
@@ -8,9 +10,11 @@ const pull = (name, data) => {
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-export function settingsView({state,bank,esc,head,button}) {
+export function settingsView(ctx) {
+  const {state,bank,esc,head,button}=ctx
   const verified=bank.filter(q=>q.verified).length
   return head('Настройки','База вопросов, учебные материалы и резервные копии.')+
+    '<div class="board tools-board">'+visionView(ctx)+reminderView(ctx)+'</div>'+
     '<section class="card"><h2>База вопросов</h2><p>'+bank.length+' заданий · '+verified+' проверенных · '+bank.filter(q=>q.image).length+' со схемами или изображениями</p>'+
     '<div class="actions">'+button('Добавить вопрос','db-edit','','primary')+button('Импорт JSON','db-import')+button('Экспорт JSON','db-export')+button('Проверить базу','db-audit')+'</div>'+
     '<label for="db-search">Найти вопрос</label><input id="db-search" type="search" placeholder="Текст или категория" style="width:100%;margin:7px 0">'+
@@ -40,7 +44,7 @@ function asData(file) {
 const imageTypes=['image/png','image/jpeg','image/webp','image/gif']
 const imageAccept=imageTypes.join(',')
 const limitedImage = value => typeof value==='string' && value.length<=4_000_000 && /^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/]+=*$/i.test(value)
-function editor(q,context) {
+function editor(q,context,{draftIndex}={}) {
   const {esc,showModal,button,state}=context
   const id=q?.id ?? 'local-'+crypto.randomUUID()
   const available=[...new Set([...categories,...(q?[q.category]:[])])]
@@ -49,7 +53,7 @@ function editor(q,context) {
    '<label>Категория<select name="category">'+available.map(c=>'<option '+(c===q?.category?'selected':'')+'>'+esc(c)+'</option>').join('')+'</select></label>'+
    '<label>Сложность<select name="difficulty">'+[['easy','Лёгкая'],['medium','Средняя'],['hard','Сложная']].map(([key,label])=>'<option value="'+key+'" '+(key===q?.difficulty?'selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
    '<label>Варианты, каждый с новой строки<textarea rows="4" name="options" required>'+esc(q?.options.join('\n'))+'</textarea></label>'+
-   '<label>Номер правильного варианта (с 1)<input name="correct" type="number" required min="1" max="8" value="'+(q?q.correct+1:1)+'"></label>'+
+   '<label>Номер правильного варианта (с 1)<input name="correct" type="number" required min="1" max="8" value="'+(draftIndex!==undefined?'':q?q.correct+1:1)+'"></label>'+
    '<label>Объяснение<textarea name="explanation" required>'+esc(q?.explanation)+'</textarea></label>'+
    '<label>Источник (HTTPS)<input name="source" type="url" value="'+esc(q?.source)+'"></label>'+
    '<label>Пункт правил<input name="rule" value="'+esc(q?.rule)+'"></label>'+
@@ -62,7 +66,7 @@ function editor(q,context) {
    '<label>Взять изображение из материалов<select name="material"><option value="">Выбрать при необходимости</option>'+state.materials.map((m,i)=>m.image?'<option value="'+i+'">'+esc(m.name)+'</option>':'').join('')+'</select></label>'+
    (q?.image?'<label><span>Убрать текущее изображение</span><input type="checkbox" name="removeImage"></label>':'')+
    '<p class="bad" id="editor-error" role="alert"></p><div class="actions"><button class="primary">Сохранить вопрос</button>'+
-   (q?button('Удалить','db-remove-confirm',id).replace('<button ','<button type="button" '):'')+'</div></form>')
+   (q&&draftIndex===undefined?button('Удалить','db-remove-confirm',id).replace('<button ','<button type="button" '):'')+'</div></form>')
   document.querySelector('#question-form').onsubmit=async event=>{
     event.preventDefault()
     try{
@@ -76,11 +80,19 @@ function editor(q,context) {
         if(!imageTypes.includes(file.type)||file.size>2_800_000)throw new Error('Выберите PNG, JPEG, WebP или GIF до 2,8 МБ.')
         image=await asData(file)
       }
+      if(draftIndex!==undefined&&entries.has('verified')){
+        const ruleURL=URL.canParse(row.ruleLink)?new URL(row.ruleLink):null
+        if(!ruleURL||ruleURL.protocol!=='https:'||!['adilet.zan.kz','old.adilet.zan.kz','law.gov.kz','www.gov.kz','gov.kz'].includes(ruleURL.hostname)){
+          throw new Error('Укажи ссылку на официальный текст ПДД или профильный документ.')
+        }
+        row.source ||= row.ruleLink
+      }
       const {questions,errors}=validateImport([{...row,id,image,options:row.options.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),correct:Number(row.correct)-1,verified:entries.has('verified'),shuffle:entries.has('shuffle')}])
       if(errors.length)throw new Error(errors[0])
       if(context.bank.some(item=>item.id!==id&&normalizedQuestion(item.text)===normalizedQuestion(row.text)))throw new Error('В базе уже есть вопрос с таким текстом.')
       state.custom=state.custom.filter(item=>item.id!==id).concat(questions)
       state.hidden=state.hidden.filter(hidden=>hidden!==id)
+      if(draftIndex!==undefined)state.vision.splice(draftIndex,1)
       await context.save()
       context.modal.close()
       context.render()
@@ -102,6 +114,8 @@ let pendingRestore
 export async function settingsAction(action,value,ctx) {
   const {state,bank,esc,button,modal,notify,render,save,showModal}=ctx
   try{
+    if(action.startsWith('db-vision-'))return await visionAction(action,value,ctx,editor,pull)
+    if(action.startsWith('db-reminder-'))return await reminderAction(action,ctx)
     if(action==='db-edit')return editor(bank.find(q=>q.id===value),ctx)
     if(action==='db-remove-confirm')return showModal('<h2>Удалить вопрос?</h2><p>История ответов сохранится.</p>'+button('Подтвердить удаление','db-remove',value))
     if(action==='db-material-confirm')return showModal('<h2>Убрать материал?</h2>'+button('Убрать из списка','db-material-remove',value))

@@ -1,11 +1,11 @@
-import { MODES, EXAM, validateImport, selectQuestions, newProgress, recordAnswer, scoreSession, readiness, remainingSeconds, isDue, mastery, prepareQuestion, WEAK_CATEGORIES } from './engine.js'
+import { MODES, EXAM, validateImport, selectQuestions, newProgress, recordAnswer, scoreSession, readiness, remainingSeconds, isDue, prepareQuestion, WEAK_CATEGORIES, CONFIDENCE, ERROR_REASONS, MASTERY_STAGES, advanceMastery, recordFeedback, readinessMetrics, instructorMode, ruleKey } from './engine.js'
 import { loadState, storeState } from './storage.js'
 import { settingsView, settingsAction, categories } from './settings.js'
 
 const main = document.querySelector('main')
 const modal = document.querySelector('#modal')
 const modalBody = document.querySelector('#modal-content')
-const examDate = () => localStorage.getItem('pdd-exam-date') || ''
+const examDay = () => state?.reminder?.date || localStorage.getItem('pdd-exam-date') || ''
 const routes = {home:'Главная', tests:'Тесты', errors:'Ошибки', stats:'Статистика', settings:'Настройки'}
 const icons = {
   home:'M3 10 12 3l9 7v11H3z M9 21v-7h6v7',
@@ -25,14 +25,45 @@ const route = () => location.hash.slice(1) || 'home'
 const dateKey = (now = Date.now()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Qyzylorda',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now))
 const stat = (label,value,sub='') => '<div class="card stat"><span class="muted">'+label+'</span><strong class="value">'+value+'</strong><span class="muted">'+sub+'</span></div>'
 const plan = [
-  ['10:00','Вспомнить правила','15 вопросов без вариантов · ошибки · нормативы','recall',15],
-  ['14:00','Подтянуть слабые темы','20 вопросов · разбор ответов','adaptive',20],
-  ['18:00','Разобрать дорожные ситуации','20 сложных вопросов','difficult',20],
-  ['21:00','Пройти экзамен','40 вопросов · дорожные схемы · 40 минут','visual',40]
+  ['10:00','Повторение ошибок без подсказок','До 10 вопросов · 5–10 минут','recall',10],
+  ['12:00','Повторение нормативов','До 10 карточек · 5–10 минут','flashcards',10],
+  ['14:00','Изучение слабых тем','До 20 вопросов · 15–30 минут','adaptive',20],
+  ['16:00','Проверка запоминания','До 8 вопросов · 5–10 минут','retention',8],
+  ['18:00','Сложные дорожные ситуации','До 20 вопросов · 15–30 минут','visualPractice',20],
+  ['21:00','Экзамен с изображениями','40 вопросов · 40 минут','visual',40],
+  ['22:00','Разбор ошибок и закрепление','До 10 вопросов · 5–10 минут','mistakes',10],
 ]
 function schedule(day) {
-  const examDay = examDate()
-  return day === examDay ? [['10:00','Лёгкое повторение','10 вопросов без таймера','review',10]] : plan
+  const timeAt=index=>/^([01]\d|2[0-3]):[0-5]\d$/.test(state.reminder?.times?.[index]||'')?state.reminder.times[index]:plan[index][0]
+  return day === examDay() ? [[timeAt(0),'Лёгкое повторение','До 10 вопросов без таймера','review',10]] :
+    plan.map((entry,index)=>[timeAt(index),...entry.slice(1)])
+}
+function nextAppointment(day,now=Date.now()) {
+  const available=schedule(day).map((entry,index)=>({entry,index,at:Date.parse(day+'T'+entry[0]+':00+05:00')}))
+    .filter(item=>!state.plan[day]?.[item.index]).sort((a,b)=>a.at-b.at)
+  return available.find(item=>item.at>=now) ?? available.at(-1)
+}
+function planSummary(day) {
+  const entries=schedule(day)
+  const done=entries.filter((_,i)=>state.plan[day]?.[i]).length
+  const next=nextAppointment(day)
+  let streak=0
+  for(let offset=0;offset>=-9;offset--){
+    const key=new Date(Date.parse(day)+offset*86400000).toISOString().slice(0,10)
+    if(key<'2026-12-05'||examDay() && key>examDay())continue
+    if(!schedule(key).every((_,i)=>state.plan[key]?.[i])) {
+      if(offset<0)break
+      continue
+    }
+    streak++
+  }
+  const nextText=next?.at>=Date.now()
+    ? 'Следующее · '+next.entry[1]+' в '+next.entry[0]
+    : next ? 'Осталось сегодня · '+next.entry[1] : 'Всё запланированное на сегодня выполнено.'
+  const missed=entries.filter((entry,index)=>!state.plan[day]?.[index] && Date.now()>=Date.parse(day+'T'+entry[0]+':00+05:00')).length
+  return '<p>'+done+' / '+entries.length+' выполнено · '+Math.round(100*done/entries.length)+'% · '+streak+' дн. подряд</p><p class="muted">'+esc(nextText)+
+    (next?.at>=Date.now()?' · <span id="next-lesson" data-at="'+next.at+'"></span>':'')+' · '+missed+' пропущено</p>'+
+    (next?button('Начать следующее занятие','plan',next.index,'primary'):'')
 }
 function notify(message) {
   document.querySelector('#status').textContent = message
@@ -80,24 +111,25 @@ function chart(exams) {
   return '<div class="chart" aria-label="Последние результаты">'+exams.slice(-12).map(e=>'<div class="bar" title="'+esc(dateKey(e.at))+'"><b>'+e.score+'</b><i style="height:'+Math.max(2,e.score/40*100)+'px"></i><small>'+esc(dateKey(e.at).slice(8))+'</small></div>').join('')+'</div>'
 }
 function home() {
-  const examDay = examDate()
   const day = dateKey()
-  const days = Math.max(0, Math.round((Date.parse(examDay)-Date.parse(day))/86400000))
+  const days = Math.max(0, Math.round((Date.parse(examDay())-Date.parse(day))/86400000))
   const {exams,topics,correct,errors,attempts} = overview()
   const streak = readiness(exams)
+  const { measured, level, completed, totalRules } = readinessMetrics(bank(),state.progress)
+  const dueCount = Object.values(state.progress.items).filter(item=>isDue(item,state.progress.answers)).length
   const weak = topics.filter(([,t])=>t.errors).map(([name])=>name)
   const recommendations = (weak.length ? weak : WEAK_CATEGORIES).slice(0,4)
   const count = bank().filter(q=>q.verified).length
   return head('Личный кабинет','Теория вождения · Казахстан')+
-    '<section class="hero"><div class="eyebrow">Теория вождения</div><h2>'+(examDay?(days?'До экзамена — '+days+' дн.':day === examDay?'Сегодня экзамен':'Дата экзамена прошла'):'Подготовка к экзамену')+'</h2><p>Цель — пять разных экзаменов подряд с результатом от 37 из 40.</p><div class="actions">'+button('Быстрая тренировка','start','quick','primary')+button('Начать экзамен','start','exam','quiet')+resume()+'</div></section>'+
+    '<section class="hero"><div class="eyebrow">Экзамен · '+esc(examDay()||'дата не указана')+'</div><h2>'+(examDay()?(days?'До экзамена — '+days+' дн.':day === examDay()?'Сегодня экзамен':'Дата экзамена прошла'):'Подготовка к экзамену')+'</h2><p>Цель — пять разных экзаменов подряд с результатом от 37 из 40.</p><div class="actions">'+button('Что мне сейчас делать?','instructor','','primary')+button('Быстрая тренировка','start','quick','quiet')+button('Начать экзамен','start','exam','quiet')+resume()+'</div></section>'+
     '<div class="grid">'+stat('Последний экзамен',exams.length?exams.at(-1).score+'/40':'—','История тренажёра')+
     stat('Лучший экзамен',exams.length?Math.max(...exams.map(e=>e.score))+'/40':'—','История тренажёра')+
     stat('Средний результат',exams.length?format.format(exams.reduce((n,e)=>n+e.score,0)/exams.length)+'/40':'—','По полным экзаменам')+
     stat('Правильные ответы',attempts?Math.round(correct/attempts*100)+'%':'—',attempts+' решено · '+errors+' ошибок')+'</div>'+
     '<div class="board"><section class="card"><div class="panel-title"><h2>План на сегодня</h2><span class="muted">'+esc(day.slice(8)+'.'+day.slice(5,7))+'</span></div>'+
-    (examDay && day>examDay?'<p class="empty">Период подготовки завершён. Тренировки доступны в разделе «Тесты».</p>':schedule(day).map(([time,label,desc],i)=>'<div class="plan-row"><input id="plan-'+i+'" type="checkbox" data-plan="'+i+'" '+(state.plan[day]?.[i]?'checked':'')+'><label for="plan-'+i+'"><strong>'+label+'</strong><small>'+desc+'</small></label><time>'+time+'</time>'+button('Начать','plan',i)+'</div>').join(''))+
-    '</section><section class="card"><h2>Готовность</h2><p><strong>'+streak+' / 5</strong> экзаменов подряд на 37+</p><progress aria-label="Готовность к экзамену" max="5" value="'+streak+'"></progress><p class="muted">'+topics.length+' тем с ответами · '+count+' проверенных вопросов</p><h3>На сегодня</h3><p>'+esc(recommendations.join(' · '))+'</p>'+button('Тренировать слабые темы','start','adaptive')+'</section>'+
-    '<section class="card"><h2>Динамика результатов</h2>'+chart(exams)+'</section><section class="card"><h2>Мой экзамен</h2><p><label for="exam-date">Дата экзамена</label></p><input id="exam-date" type="date" value="'+esc(examDay)+'"></section></div>'
+    (examDay() && day>examDay()?'<p class="empty">Период подготовки завершён. Тренировки доступны в разделе «Тесты».</p>':planSummary(day)+schedule(day).map(([time,label,desc],i)=>'<div class="plan-row"><input id="plan-'+i+'" type="checkbox" disabled '+(state.plan[day]?.[i]?'checked':'')+'><label for="plan-'+i+'"><strong>'+label+'</strong><small>'+desc+'</small></label><time>'+time+'</time>'+button('Начать','plan',i)+'</div>').join(''))+
+    '</section><section class="card"><h2>Готовность</h2><p><strong>'+(measured===null?'—':measured+'%')+'</strong> · '+esc(level)+'</p><progress aria-label="Готовность к экзамену" max="100" value="'+(measured??0)+'"></progress><p>'+streak+' / 5 экзаменов подряд на 37+ · '+dueCount+' вопросов к повторению</p><p class="muted">PDD Mastery 100 · '+completed+' / '+totalRules+' правил освоено</p><p class="muted">'+topics.length+' тем с ответами · '+count+' проверенных вопросов</p><h3>Слабые темы</h3><p>'+esc(recommendations.join(' · '))+'</p>'+button('Тренировать слабые темы','start','adaptive')+'</section>'+
+    '<section class="card"><h2>Динамика результатов</h2>'+chart(exams)+'</section></div>'
 }
 function resume() {
   return state.active ? button('Продолжить попытку','resume','','quiet') : ''
@@ -110,20 +142,19 @@ function errors() {
   const rows = bank().filter(q=>items[q.id]?.errors).sort((a,b)=>items[b.id].errors-items[a.id].errors)
   return head('Работа над ошибками','Повторите задания с ошибками и закрепите сложные правила.')+
   '<div class="actions">'+button('Начать разбор','start','mistakes','primary')+button('К повторению','start','review')+'</div>'+
-  '<section class="card">'+(rows.length?rows.map(q=>'<details><summary>'+esc(q.text)+' <span class="muted">· '+items[q.id].errors+' ошибок</span></summary>'+explain(q)+'</details>').join(''):'<p class="muted">После первого неверного ответа вопрос появится здесь.</p>')+'</section>'
+  '<section class="card">'+(rows.length?rows.map(q=>'<details><summary>'+esc(q.text)+' <span class="muted">· '+items[q.id].errors+' ошибок</span></summary>'+(items[q.id].lastReason?'<p>Последняя причина · '+esc(ERROR_REASONS[items[q.id].lastReason])+'</p>':'')+explain(q)+'</details>').join(''):'<p class="muted">После первого неверного ответа вопрос появится здесь.</p>')+'</section>'
 }
 function stats() {
-  const examDay = examDate()
   const {exams,items,topics,correct,errors,elapsed,attempts}=overview()
   const solved=Object.values(items).filter(i=>i.attempts).length
   const due=Object.values(items).filter(i=>isDue(i,state.progress.answers)).length
   const visual=bank().filter(q=>q.image).reduce((sum,q)=>sum+(items[q.id]?.attempts||0),0)
   const passStreak=[...exams].reverse().findIndex(e=>!e.passed)
-  const learned=Object.values(items).filter(i=>mastery(i,state.progress.answers)==='Усвоено').length
+  const readinessData=readinessMetrics(bank(),state.progress)
   const day=dateKey()
-  const start = dateKey(Date.now() - 14 * 86400000)
+  const start='2026-12-05'
   const journal=[]
-  for(let time=Date.parse(start);time<=Math.min(Date.parse(day),examDay ? Date.parse(examDay) : Date.parse(day));time+=86400000){
+  for(let time=Date.parse(start);time<=Math.min(Date.parse(day),Date.parse(examDay()||day));time+=86400000){
     const key=new Date(time).toISOString().slice(0,10)
     schedule(key).forEach(([hour,title],i)=>{
       const late=Date.now()>=Date.parse(key+'T'+hour+':00+05:00')
@@ -131,10 +162,10 @@ function stats() {
     })
   }
   return head('Статистика','История подготовки и освоение тем')+'<div class="grid">'+
-  stat('Ответы',attempts,correct+' верно · '+errors+' ошибок')+stat('Уникальные задания',solved,learned+' усвоено · '+due+' к повторению')+
+  stat('Ответы',attempts,correct+' верно · '+errors+' ошибок')+stat('Уникальные задания',solved,due+' к повторению')+
   stat('Среднее время',attempts?format.format(elapsed/attempts/1000)+' с':'—',visual+' визуальных · '+(attempts-visual)+' текстовых')+
   stat('Серия зачётов',passStreak<0?exams.length:passStreak,exams.length?'Худший балл '+Math.min(...exams.map(e=>e.score))+'/40':'Порог 32/40')+'</div>'+
-  '<div class="board"><section class="card"><h2>Результаты экзаменов</h2>'+chart(exams)+[...exams].reverse().map(e=>'<details><summary>'+esc(dateKey(e.at))+' · '+e.score+'/40 · '+(e.passed?'Зачёт':'Ниже порога')+'</summary>'+ (e.details||[]).filter(d=>!d.correct).map(d=>'<p>'+esc(d.q.text)+'</p>'+explain(d.q)).join('')+'</details>').join('')+'</section>'+
+  '<div class="board"><section class="card"><h2>Показатели готовности</h2>'+Object.entries(readinessData.metrics).map(([name,score])=>'<div class="topic-row"><strong>'+esc(name)+'</strong><span>'+(score===null?'Нет данных':score+'%')+'</span></div>').join('')+'<p class="muted">Общая оценка учитывает все семь показателей. Для показателей без измерений вклад пока нулевой.</p></section><section class="card"><h2>Результаты экзаменов</h2>'+chart(exams)+[...exams].reverse().map(e=>'<details><summary>'+esc(dateKey(e.at))+' · '+e.score+'/40 · '+(e.passed?'Зачёт':'Ниже порога')+'</summary>'+ (e.details||[]).filter(d=>!d.correct).map(d=>'<p>'+esc(d.q.text)+'</p>'+explain(d.q)).join('')+'</details>').join('')+'</section>'+
   '<section class="card"><h2>По темам</h2>'+ (topics.length?topics.map(([name,t])=>'<div class="topic-row"><strong>'+esc(name)+'</strong><span class="muted">'+Math.round(t.correct/t.attempts*100)+'% · '+t.errors+' ошибок</span></div>').join(''):'<p class="empty">Пока нет ответов.</p>')+'</section>'+
   '<section class="card"><h2>Журнал плана</h2>'+(journal.reverse().join('')||'<p class="empty">Здесь появятся выполненные и пропущенные задания.</p>')+'</section></div>'
 }
@@ -153,15 +184,19 @@ function start(mode,settings={}) {
   begin(mode,settings)
 }
 function begin(mode, settings) {
-  const examDay = examDate()
   let questions=selectQuestions(bank(),mode,state.progress,settings)
-  if (!questions.length && mode==="review" && dateKey()===examDay) questions=selectQuestions(bank(),"quick",state.progress,settings)
+  if (!questions.length && mode==="review" && dateKey()===examDay()) questions=selectQuestions(bank(),"quick",state.progress,settings)
+  if (!questions.length && settings.daily && ['retention','mistakes'].includes(mode)) {
+    mode='recall'
+    questions=selectQuestions(bank(),mode,state.progress,settings)
+  }
   if (!questions.length) {
     notify(MODES[mode]?.exam?'Для этого экзамена требуется 40 подходящих проверенных вопросов.':'В этом режиме пока нет подходящих заданий.')
     return
   }
   const now=Date.now()
-  state.active={mode,questions,index:0,answers:{},marked:{},shown:{},known:{},repeated:[],visited:{0:true},started:now, opened:now, deadline:MODES[mode].exam?now+EXAM.minutes*60000:null}
+  state.active={mode,questions,index:0,answers:{},marked:{},shown:{},known:{},repeated:[],visited:{0:true},started:now, opened:now, deadline:MODES[mode].exam?now+EXAM.minutes*60000:null,
+    planQuestionIds:settings.planSlot ? questions.map(question=>question.id) : null,planSlot:settings.planSlot}
   if(modal.open)modal.close()
   save()
   location.hash='run'
@@ -175,16 +210,35 @@ function sessionView() {
   const hasAnswer=Object.hasOwn(s.answers,s.index)
   const locked=!mode.exam && hasAnswer
   const selected=s.answers[s.index]
-  return '<section class="session"><div class="session-top"><div><span class="eyebrow muted">'+esc(mode.label)+'</span><h1>Вопрос '+(s.index+1)+' / '+s.questions.length+'</h1></div>'+(mode.exam?'<time class="timer" id="clock" aria-label="Оставшееся время"></time>':'')+'</div>'+
+  const stage=q.masteryStage
+  const recall=mode.recall || stage===2
+  const heading=stage==null ? 'Вопрос '+(s.index+1)+' / '+s.questions.length : 'Этап '+(stage+1)+' / 5 · '+MASTERY_STAGES[stage]
+  const image=q.image?'<button class="fig" data-action="zoom"><img src="'+esc(q.image)+'" alt="'+esc(q.imageAlt || 'Дорожная схема задания')+'"></button>':''
+  if(stage===0)return '<section class="session">'+head(heading,mode.label)+'<article class="card question"><p class="eyebrow muted">'+esc(q.category)+'</p><h2>'+esc(q.text)+'</h2>'+image+explain(q)+'<div class="actions">'+button('Перейти к проверке','mastery-understood','','primary')+'</div></article></section>'
+  const prompt=s.mode==='explain'||stage===2?'<label>Сформулируйте правило своими словами<textarea rows="3" data-recall-draft>'+esc(s.drafts?.[s.index])+'</textarea></label>':
+    s.mode==='findError'?'<p class="muted">Определите, соблюдает ли водитель правила в показанной ситуации.</p>':''
+  const contrast=s.mode==='similar'&&locked?s.questions.find(item=>item.category===q.category && ruleKey(item)!==ruleKey(q)):null
+  return '<section class="session"><div class="session-top"><div><span class="eyebrow muted">'+esc(mode.label)+'</span><h1>'+heading+'</h1></div>'+(mode.exam?'<time class="timer" id="clock" aria-label="Оставшееся время"></time>':'')+'</div>'+
   '<div class="pagination" aria-label="Вопросы">'+s.questions.map((item,i)=>'<button data-action="goto" data-value="'+i+'" '+(i===s.index?'aria-current="true" ':'')+'class="'+(Object.hasOwn(s.answers,i)?'answered':'')+'" aria-label="Вопрос '+(i+1)+(s.marked[i]?', отмечен':'')+'">'+(i+1)+(s.marked[i]?'·':'')+'</button>').join('')+'</div>'+
   '<article class="card question"><p class="eyebrow muted">'+esc(q.category)+'</p><h2>'+esc(q.text)+'</h2>'+
-  (q.image?'<button class="fig" data-action="zoom"><img src="'+esc(q.image)+'" alt="'+esc(q.imageAlt || 'Дорожная схема задания')+'"></button>':'')+
-  (mode.recall?(s.shown[s.index]?explain(q)+(!locked?'<div class="actions">'+button('Вспомнил верно','answer',q.correct,'primary')+button('Ошибся','answer',-1)+'</div>':''):button('Показать ответ','reveal','','primary')):
+  image+prompt+
+  (recall?(s.shown[s.index]?explain(q)+(!locked?'<div class="actions">'+button('Вспомнил верно','answer',q.correct,'primary')+button('Ошибся','answer',-1)+'</div>':''):button('Показать ответ','reveal','','primary')):
   '<div class="options">'+q.options.map((option,i)=>'<button class="option '+(locked&&i===q.correct?'good':locked&&i===selected?'bad':'')+'" data-action="answer" data-value="'+i+'" aria-pressed="'+(selected===i)+'" '+(locked?'disabled':'')+'><span>'+String.fromCharCode(65+i)+'</span>'+esc(option)+'</button>').join('')+'</div>'+
   (locked?'<div class="'+(selected===q.correct?'good':'bad')+'">'+(selected===q.correct?'Верно':'Ошибка')+'</div>'+explain(q):''))+
+  (contrast?'<details><summary>Сравнить с похожим правилом</summary><p>'+esc(contrast.text)+'</p>'+explain(contrast)+'</details>':'')+
+  (locked?feedbackView(s,q,selected):'')+
   '<div class="actions">'+button(s.marked[s.index]?'Снять отметку':'Отметить','mark')+(!mode.exam?button(state.progress.items[q.id]?.favorite?'Убрать из избранного':'В избранное','favorite'):'')+'</div></article>'+
   '<div class="actions">'+button('Назад','goto',Math.max(0,s.index-1))+
   (s.index<s.questions.length-1?button(hasAnswer?'Дальше':'Пропустить','goto',s.index+1,'primary'):'')+button('Завершить','confirm','','quiet')+'</div></section>'
+}
+function feedbackView(session, question, response) {
+  const feedback=session.feedback?.[session.index] ?? {}
+  const reason=feedback.reason || state.progress.items[question.id]?.lastReason
+  const confidence='<div class="actions" aria-label="Уверенность">'+Object.entries(CONFIDENCE).map(([key,label])=>
+    '<button data-action="confidence" data-value="'+key+'" aria-pressed="'+(feedback.confidence===key)+'">'+esc(label)+'</button>').join('')+'</div>'
+  return '<section><h3>Уверенность в ответе</h3>'+confidence+(response===question.correct?'':
+    '<label>Причина ошибки <select data-error-reason aria-label="Причина ошибки">'+Object.entries(ERROR_REASONS)
+      .map(([key,label])=>'<option value="'+key+'" '+(reason===key?'selected':'')+'>'+esc(label)+'</option>').join('')+'</select></label><p class="muted">Предложенная причина уточняется по вашей оценке.</p>')+'</section>'
 }
 function finish() {
   const s=state.active
@@ -192,13 +246,15 @@ function finish() {
   const scored=scoreSession(s.questions,Array.from({length:s.questions.length},(_,i)=>s.answers[i]))
   const exam=Boolean(MODES[s.mode].exam)
   const at=Date.now()
-  const details=s.questions.map((q,i)=>({q, response:s.answers[i]??null,correct:s.answers[i]===q.correct,elapsedMs:s.known[i]||0}))
+  const details=s.questions.map((q,i)=>({q, response:s.answers[i]??null,correct:s.answers[i]===q.correct,elapsedMs:s.known[i]||0,feedback:s.feedback?.[i]}))
   if(exam)details.forEach(({q,response,elapsedMs},index)=>{
     if(s.visited?.[index]) (state.progress.items[q.id] ||= {}).seen=true
     recordAnswer(state.progress,q,response,{now:at,elapsedMs})
   })
   result={...scored,exam,at,details,mode:s.mode}
   if(exam)state.progress.history.push(result)
+  if(s.planSlot && s.planQuestionIds.every(id=>s.questions.some((question,index)=>question.id===id && Object.hasOwn(s.answers,index))))
+    (state.plan[s.planSlot.day] ||= {})[s.planSlot.index]=true
   state.active=null
   if(modal.open)modal.close()
   save()
@@ -209,10 +265,16 @@ function resultView() {
   const r=result || state.progress.history.at(-1)
   if(!r)return head('Результаты','Завершите первую тренировку.')
   return head(r.score+' / '+r.total,r.exam?(r.passed?'Экзамен пройден':'Проходной порог — 32 из 40'):'Тренировка завершена')+
-  '<div class="actions">'+button('К тестам','tests','','primary')+'</div><article class="card"><h2>Разбор ответов</h2>'+
-  r.details.map((d,i)=>'<details '+(!d.correct?'open':'')+'><summary><span class="'+(d.correct?'good':'bad')+'">'+(d.correct?'Верно':'Ошибка')+'</span> · '+(i+1)+'. '+esc(d.q.text)+'</summary><p>Ваш ответ · '+esc(d.q.options[d.response] ?? 'Пропущено')+'</p>'+explain(d.q)+'</details>').join('')+'</article>'
+  '<div class="actions">'+button('К тестам','tests', '',r.mode==='mastery'?'':'primary')+(r.mode==='mastery'?button('Продолжить освоение','start','mastery','primary'):'')+'</div><article class="card"><h2>Разбор ответов</h2>'+
+  r.details.map((d,i)=>'<details '+(!d.correct?'open':'')+'><summary><span class="'+(d.correct?'good':'bad')+'">'+(d.correct?'Верно':'Ошибка')+'</span> · '+(i+1)+'. '+esc(d.q.text)+'</summary><p>Ваш ответ · '+esc(d.q.options[d.response] ?? 'Пропущено')+'</p>'+(d.feedback?.confidence?'<p>Уверенность · '+esc(CONFIDENCE[d.feedback.confidence])+'</p>':'')+(!d.correct&&d.feedback?.reason?'<p>Причина · '+esc(ERROR_REASONS[d.feedback.reason])+'</p>':'')+explain(d.q)+'</details>').join('')+'</article>'
 }
 function tick() {
+  const lesson=document.querySelector('#next-lesson')
+  if(lesson){
+    const remaining=Math.ceil((Number(lesson.dataset.at)-Date.now())/60000)
+    const text=remaining>0?'через '+remaining+' мин':'время занятия'
+    if(lesson.textContent!==text)lesson.textContent=text
+  }
   const end=state?.active?.deadline
   if(!end)return
   const secs=remainingSeconds(end)
@@ -220,7 +282,16 @@ function tick() {
   const clock=document.querySelector('#clock')
   if(clock)clock.textContent=String(Math.floor(secs/60)).padStart(2,'0')+':'+String(secs%60).padStart(2,'0')
 }
-function ctx() { return {state, bank:bank(), esc, head, button, notify, save, render, showModal, modal} }
+function ctx() { return {state, bank:bank(), esc, head, button, notify, save, render, showModal, modal, examDate:examDay()} }
+function startPlan(index) {
+  const day=dateKey()
+  const entry=schedule(day)[index]
+  if (!entry || examDay() && day>examDay()) {
+    location.hash='home'
+    return
+  }
+  start(entry[3],{size:entry[4],daily:true,planSlot:{day,index}})
+}
 document.addEventListener('click',async event=>{
   const target=event.target.closest('button[data-action]')
   if(!target||!state)return
@@ -229,14 +300,26 @@ document.addEventListener('click',async event=>{
   const q=s?.questions[s.index]
   if(action.startsWith('db-')){await settingsAction(action,value,ctx());return}
   if(action==='start')return start(value)
+  if(action==='instructor'){
+    const next=nextAppointment(dateKey())
+    return start(instructorMode(bank(),state.progress,{missedMode:next?.at<=Date.now()?next.entry[3]:null}))
+  }
   if(action==='replace'){const {mode,settings}=JSON.parse(value);return begin(mode,settings)}
-  if(action==='plan'){const entry=schedule(dateKey())[Number(value)];return start(entry[3],{size:entry[4],daily:true})}
+  if(action==='plan')return startPlan(Number(value))
   if(action==='resume'){if(modal.open)modal.close();location.hash='run';render();return}
   if(action==='tests'){location.hash='tests';return}
   if(action==='topics')return showModal('<h2>Тренировка по теме</h2><div class="modes">'+categories.map(cat=>button(cat,'topic',cat)).join('')+'</div>')
   if(action==='topic'){modal.close();return start('topic',{category:value})}
   if(!s)return
   if(s.deadline && Date.now()>=s.deadline)return finish()
+  if(action==='mastery-understood' && q.masteryStage===0){
+    if(advanceMastery(state.progress,q,0))return begin('mastery',{})
+  }
+  if(action==='confidence' && !MODES[s.mode].exam && Object.hasOwn(s.answers,s.index)){
+    const feedback=(s.feedback ||= {})[s.index] ||= {}
+    feedback.confidence=value
+    recordFeedback(state.progress,q,s.answers[s.index],value,feedback.reason,q.masteryStage)
+  }
   if(action==='zoom')return showModal('<img class="zoom" src="'+esc(q.image)+'" alt="Дорожная схема задания в увеличении">')
   if(action==='confirm')return showModal('<h2>Завершить попытку?</h2><p>Ответов: '+Object.keys(s.answers).length+' из '+s.questions.length+'.</p>'+button('Завершить и показать результат','finish','','primary'))
   if(action==='finish')return finish()
@@ -255,7 +338,9 @@ document.addEventListener('click',async event=>{
     s.known[s.index]=(s.known[s.index]||0)+elapsedMs
     s.opened=Date.now()
     if(!MODES[s.mode].exam){
-      recordAnswer(state.progress,q,response,{elapsedMs,selfMiss:response===null})
+      const correct=recordAnswer(state.progress,q,response,{elapsedMs,selfMiss:response===null,recall:MODES[s.mode].recall || q.masteryStage===2})
+      if(q.masteryStage!=null && correct)advanceMastery(state.progress,q,q.masteryStage)
+      if(!correct)((s.feedback ||= {})[s.index] ||= {}).reason=state.progress.items[q.id].lastReason
       if(['adaptive','mistakes','review','recall'].includes(s.mode)){
         const pending=s.questions.slice(s.index+1)
         const ready=bank().find(item=>{
@@ -278,15 +363,20 @@ document.addEventListener('click',async event=>{
   if(action==='answer'||action==='goto')main.querySelector('.question h2')?.focus({preventScroll:true})
 })
 document.addEventListener('change',event=>{
-  if(event.target.id==='exam-date'){
-    localStorage.setItem('pdd-exam-date',event.target.value)
-    render()
+  if(event.target.matches('[data-error-reason]')){
+    const session=state.active
+    const question=session?.questions[session.index]
+    if(!question || MODES[session.mode].exam || !Object.hasOwn(session.answers,session.index))return
+    const feedback=(session.feedback ||= {})[session.index] ||= {}
+    feedback.reason=event.target.value
+    recordFeedback(state.progress,question,session.answers[session.index],null,feedback.reason)
+    save()
     return
   }
-  if(event.target.dataset.plan===undefined)return
-  const day=dateKey()
-  state.plan[day] ||= {}
-  state.plan[day][event.target.dataset.plan]=event.target.checked
+})
+document.addEventListener('input',event=>{
+  if(!event.target.matches('[data-recall-draft]')||!state.active)return
+  (state.active.drafts ||= {})[state.active.index]=event.target.value.slice(0,1500)
   save()
 })
 function applyTheme(mode) {
@@ -296,7 +386,20 @@ function applyTheme(mode) {
 }
 applyTheme(localStorage.getItem('pdd-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))
 document.querySelector('#theme').onclick=()=>applyTheme(document.documentElement.dataset.theme==='dark'?'light':'dark')
-window.addEventListener('hashchange',()=>{if(state){render();window.scrollTo(0,0);main.focus({preventScroll:true})}})
+function routeUpdate() {
+  if(!state)return
+  const planLink=/^#plan-([0-6])$/.exec(location.hash)
+  if(planLink){
+    window.history.replaceState(null,'','#home')
+    render()
+    startPlan(Number(planLink[1]))
+    return
+  }
+  render()
+  window.scrollTo(0,0)
+  main.focus({preventScroll:true})
+}
+window.addEventListener('hashchange',routeUpdate)
 setInterval(tick,250)
 async function init() {
   const fetchBank=async path=>{
@@ -309,7 +412,15 @@ async function init() {
   if(parsed.errors.length)throw new Error(parsed.errors.join(' '))
   original=parsed.questions
   state=saved || {progress:newProgress(),custom:[],hidden:[],plan:{},materials:[],active:null}
-  render()
+  if(state.planVersion!==2){
+    for(const [day,entries] of Object.entries(state.plan ?? {})){
+      if(day!==examDay())state.plan[day]=Object.fromEntries([0,2,4,5]
+        .map((target,prior)=>[target,entries[prior]]).filter(([,checked])=>checked))
+    }
+    state.planVersion=2
+    save()
+  }
+  routeUpdate()
   if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>notify('Офлайн-установка недоступна на этом адресе.'))
 }
 init().catch(error=>{console.error(error);main.textContent='Ошибка загрузки. Запустите локальный сервер и обновите страницу.'})
