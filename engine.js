@@ -5,6 +5,7 @@ export const MODES = Object.freeze({
   visual: { label: 'Экзамен с изображениями', size: 40, exam: true },
   topic: { label: 'Тренировка по темам', size: 20 },
   mistakes: { label: 'Работа над ошибками', size: 20 },
+  destroy: { label: 'Уничтожение ошибок', size: 20 },
   difficult: { label: 'Сложные вопросы', size: 20 },
   favorites: { label: 'Избранные вопросы', size: 20 },
   new: { label: 'Новые вопросы', size: 20 },
@@ -38,7 +39,6 @@ export const WEAK_CATEGORIES = Object.freeze([
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const INTERVALS = [30 * MINUTE, 3 * 60 * MINUTE, DAY, 3 * DAY, 7 * DAY];
-const FINAL_PREPARATION = Date.parse('2026-12-14T00:00:00+05:00');
 export const CONFIDENCE = Object.freeze({ sure:'Уверен', unsure:'Сомневаюсь', guess:'Угадал' });
 export const ERROR_REASONS = Object.freeze({
   unknown:'Не знаю правило', numeric:'Забыл числовой норматив', wording:'Неправильно понял вопрос',
@@ -51,13 +51,66 @@ const practiceDay = new Intl.DateTimeFormat('en-CA', {
 });
 
 export function newProgress() {
-  return { answers: 0, items: {}, history: [], rules: {} };
+  return { answers: 0, items: {}, history: [], rules: {}, events: [] };
 }
 
 export function ruleKey(question) {
   const citation = String(question.rule || '').match(/(?:^|\s)п\.\s*\d+(?:-\d+)?(?:\s+подп\.\s*\d+)?/iu)?.[0]
     ?? question.rule ?? question.id;
   return normalizedQuestion(question.category + ' ' + citation).replace(/ /g, '-');
+}
+
+// Some paragraphs contain unrelated duties. A shared citation alone is too broad
+// to demonstrate transfer between those questions.
+const distinctSituations = new Set([
+  'kz-023', 'kz-122', 'kz-123', 'kz-054', 'kz-058', 'kz-071', 'kz-072',
+  'kz-089', 'practice-road-015', 'practice-road-016', 'kz-174', 'practice-road-011',
+  'applied-022', 'applied-023', 'practice-road-012', 'practice-road-013',
+]);
+
+// These published cases test the same decision through different road layouts,
+// even when their authors cite the appendix or assign the topic differently.
+const linkedCases = [
+  ['vis-stop-empty', 'kz-060', 'kz-061'],
+  ['vis-yield-empty', 'kz-062'],
+  ['vis-closed-rail', 'kz-016'],
+  ['vis-rail-stop-line', 'kz-021'],
+  ['vis-obstacle-flat', 'vis-obstacle-hill', 'kz-031', 'kz-032'],
+  ['vis-right-priority', 'kz-038', 'kz-039'],
+  ['vis-supp-traffic-island', 'sign-045'],
+  ['vis-supp-green-pedestrian', 'kz-142'],
+  ['vis-supp-yellow-parking', 'kz-066'],
+];
+const linkedRule = new Map(linkedCases.flatMap(ids => ids.map(id => [id, ids[0]])));
+
+function practiceRule(question) {
+  if (linkedRule.has(question.id)) return linkedRule.get(question.id);
+  if (!question.rule || distinctSituations.has(question.id) || /^https?:/i.test(question.rule)) return question.id;
+  return normalizedQuestion(question.category + ' ' + question.rule);
+}
+
+function practiceWithVariants(targets, pool, size, items) {
+  if (size < 2 || !targets.length) return targets;
+  const selected = [];
+  const used = new Set();
+  let remainingVariants = Math.max(1, Math.floor(size / 4));
+  for (const target of targets) {
+    if (selected.length === size) break;
+    if (used.has(target.id)) continue;
+    selected.push(target);
+    used.add(target.id);
+    if (selected.length === size || !remainingVariants || items[target.id]?.variantId) continue;
+    const key = practiceRule(target);
+    const candidates = pool.filter(q => !used.has(q.id) && practiceRule(q) === key &&
+      normalizedQuestion(q.text) !== normalizedQuestion(target.text));
+    const rank = q => 2 * Number(Boolean(q.image) && q.image !== target.image) + Number(!items[q.id]?.attempts);
+    const variant = candidates.sort((a,b) => rank(b) - rank(a))[0];
+    if (!variant) continue;
+    selected.push({...variant, companionFor: target.id});
+    used.add(variant.id);
+    remainingVariants--;
+  }
+  return selected;
 }
 
 export function suggestedReason(question) {
@@ -71,7 +124,18 @@ export function recordFeedback(progress, question, response, confidence, reason,
   if (!item) return;
   if (Object.hasOwn(CONFIDENCE, confidence)) item.lastConfidence = confidence;
   if (response !== question.correct && Object.hasOwn(ERROR_REASONS, reason)) item.lastReason = reason;
-  if (confidence === 'guess' && response === question.correct) {
+  if (['guess', 'unsure'].includes(confidence) && response === question.correct) {
+    const event = progress.events?.findLast(entry => entry.id === question.id && entry.at === item.lastAt);
+    if (event) event.confidence = confidence;
+    for (const other of Object.values(progress.items)) {
+      if (other.variantId === question.id && other.variantAt === item.lastAt) {
+        delete other.variantId;
+        delete other.variantAt;
+      }
+    }
+    item.reviewDays = [];
+    delete item.variantId;
+    delete item.correctedAt;
     item.guessed = true;
     item.stage = 0;
     item.dueAfter = progress.answers + 5;
@@ -80,7 +144,7 @@ export function recordFeedback(progress, question, response, confidence, reason,
     const rule = progress.rules?.[ruleKey(question)];
     if (rule && Number.isInteger(trainingStage) && rule.stage === trainingStage + 1) {
       rule.stage = trainingStage;
-      if (trainingStage === 4) rule.dueAt = Date.now() + 30 * MINUTE;
+      if (trainingStage === 4) rule.dueAt = item.lastAt + DAY;
     }
   }
 }
@@ -97,7 +161,9 @@ export function nextMastery(bank, progress, now = Date.now()) {
     const item = progress.rules?.[key];
     const stage = item?.stage || 0;
     if (stage === 5 || (stage === 4 && now < item.dueAt)) continue;
-    const options = stage === 3 ? questions.filter(question => question.id !== item?.introId && question.id !== item?.checkedId) : questions;
+    const intro = questions.find(q => q.id === item?.introId);
+    const options = stage === 3 ? questions.filter(question => intro && practiceRule(question) === practiceRule(intro) &&
+      question.id !== item?.introId && question.id !== item?.checkedId) : questions;
     if (!options.length) continue;
     const priority = (stage ? 7 : 0) + (stage === 4 ? 4 : 0) +
       (questions.length > 1 ? 2 : 0) + (WEAK_CATEGORIES.includes(questions[0].category) ? 3 : 0) +
@@ -118,9 +184,13 @@ export function advanceMastery(progress, question, expected, { correct = true, n
   }
   if (expected === 3 && (item.introId === question.id || item.checkedId === question.id)) return false;
   if (expected === 4 && now < item.dueAt) return false;
-  if (expected === 0) item.introId = question.id;
+  if (expected === 0) {
+    item.introId = question.id;
+    item.practiceRule = practiceRule(question);
+  }
+  if (expected === 3 && item.practiceRule && item.practiceRule !== practiceRule(question)) return false;
   if (expected === 1) item.checkedId = question.id;
-  if (expected === 3) item.dueAt = now + 30 * MINUTE;
+  if (expected === 3) item.dueAt = now + DAY;
   item.stage++;
   return true;
 }
@@ -146,8 +216,126 @@ export function mastery(item, answerCount = 0, now = Date.now()) {
   if (!item?.attempts) return 'Не изучено';
   if (!item.lastCorrect) return 'Слабое знание';
   if (isDue(item, answerCount, now) || item.stage != null) return 'Требуется повторение';
-  if ((item.correctDays?.length ?? 0) >= 3 && item.correct / item.attempts >= 0.75) return 'Усвоено';
+  if ((item.reviewDays?.length ?? 0) >= 2 && item.variantId && (!item.errors || isCorrected(item))) return 'Усвоено';
   return (item.correctDays?.length ?? 0) >= 2 ? 'Хорошее знание' : 'Требуется повторение';
+}
+
+export function isCorrected(item) {
+  return Boolean(item?.errors && Number.isFinite(item.correctedAt));
+}
+
+export function mistakeList(bank, progress, {filter = 'all', category, now = Date.now()} = {}) {
+  const items = progress.items ?? {};
+  const today = practiceDay.format(now);
+  const score = q => {
+    const item = items[q.id];
+    return 4 * Number(isDue(item, progress.answers, now)) + Math.min(5, item.errors) +
+      (item.errors / item.attempts) + Number(!item.lastCorrect);
+  };
+  const result = bank.filter(q => {
+    const item = items[q.id];
+    if (!q.verified || !item?.errors || (category && q.category !== category)) return false;
+    if (filter === 'corrected') return isCorrected(item);
+    if (filter === 'mastered') return mastery(item, progress.answers, now) === 'Усвоено';
+    if (isCorrected(item)) return false;
+    const lastWrong = item.lastWrongAt ?? (item.lastCorrect === false ? item.lastAt : null);
+    if (filter === 'today') return Number.isFinite(lastWrong) && practiceDay.format(lastWrong) === today;
+    if (filter === 'visual') return Boolean(q.image);
+    if (filter === 'numeric') return ['Числовые нормативы', 'Скоростные ограничения'].includes(q.category);
+    if (filter === 'new') return item.errors === 1;
+    if (filter === 'repeat') return item.errors >= 2;
+    if (filter === 'critical') return item.errors >= 3 && item.errors / item.attempts >= 0.5;
+    return true;
+  });
+  const lastWrong = q => items[q.id].lastWrongAt ?? (items[q.id].lastCorrect === false ? items[q.id].lastAt : 0);
+  return result.sort((a,b) => filter === 'recent' ? lastWrong(b) - lastWrong(a) : score(b) - score(a));
+}
+
+export function topicMastery(questions, progress, now = Date.now()) {
+  const result = {available: 0, solved: 0, correct: 0, errors: 0, review: 0, percent: 0};
+  let points = 0;
+  for (const q of questions) {
+    if (!q.verified || q.options?.length !== 4) continue;
+    result.available++;
+    const item = progress.items?.[q.id];
+    if (!item?.attempts) continue;
+    result.solved++;
+    result.correct += item.correct ?? 0;
+    result.errors += item.errors ?? 0;
+    const level = mastery(item, progress.answers, now);
+    if (item.stage != null || isDue(item, progress.answers, now)) result.review++;
+    points += level === 'Усвоено' ? 1 : level === 'Хорошее знание' ? 0.7 :
+      item.lastCorrect && !item.guessed ? 0.35 : 0;
+  }
+  result.percent = result.available ? Math.round(100 * points / result.available) : 0;
+  const weak = result.errors > result.correct;
+  const [level, color] = !result.solved ? ['Не изучено', 'gray'] : weak ? ['Слабые знания', 'red'] :
+    result.review ? ['Требуется повторение', 'orange'] : result.percent >= 80 ? ['Устойчивые знания', 'green'] : ['Средние знания', 'yellow'];
+  return {...result, level, color};
+}
+
+function balancedExam(pool, size, random) {
+  const categories = new Map();
+  for (const q of pool) {
+    if (!categories.has(q.category)) categories.set(q.category, []);
+    categories.get(q.category).push(q);
+  }
+  const selected = [];
+  const groups = shuffle(categories.values(), random);
+  for (let round = 0; selected.length < Math.min(size, pool.length); round++) {
+    for (const group of groups) {
+      if (selected.length === size) break;
+      if (group[round]) selected.push(group[round]);
+    }
+  }
+  if (!selected.some(q => q.image)) {
+    const alternative = pool.find(q => q.image && selected.some(s => s.category === q.category));
+    if (alternative) selected[selected.findIndex(q => q.category === alternative.category)] = alternative;
+  }
+  return shuffle(selected, random);
+}
+
+function adaptivePool(pool, items, size, due) {
+  const rates = new Map();
+  for (const q of pool) {
+    const item = items[q.id];
+    if (!item?.attempts) continue;
+    const theme = rates.get(q.category) ?? {errors: 0, attempts: 0};
+    theme.errors += item.errors ?? 0;
+    theme.attempts += item.attempts;
+    rates.set(q.category, theme);
+  }
+  const themeRate = q => {
+    const theme = rates.get(q.category);
+    return theme ? theme.errors / theme.attempts : 0;
+  };
+  const weak = [], fresh = [], review = [];
+  for (const q of pool) {
+    const item = items[q.id];
+    if (item?.stage != null || (item?.errors && !isCorrected(item))) weak.push(q);
+    else if (!item?.attempts) fresh.push(q);
+    else review.push(q);
+  }
+  weak.sort((a,b) => Number(due(b)) - Number(due(a)) || (items[b.id]?.errors ?? 0) - (items[a.id]?.errors ?? 0));
+  // Prefer a different presentation of a rule which caused an error.
+  const targetRules = new Map();
+  for (const q of weak) {
+    const signature = practiceRule(q);
+    if (!targetRules.has(signature)) targetRules.set(signature, new Set());
+    targetRules.get(signature).add(q.image || '');
+  }
+  const variantPriority = q => {
+    const images = targetRules.get(practiceRule(q));
+    return !images ? 0 : q.image && !images.has(q.image) ? 2 : 1;
+  };
+  fresh.sort((a,b) => variantPriority(b) - variantPriority(a) || themeRate(b) - themeRate(a));
+  review.sort((a,b) => Number(due(b)) - Number(due(a)) || variantPriority(b) - variantPriority(a) || themeRate(b) - themeRate(a));
+  const backlog = weak.filter(q => due(q)).length;
+  const weakQuota = Math.round(size * (backlog >= size ? 0.65 : 0.5));
+  const reviewQuota = Math.round(size * 0.2);
+  const newQuota = size - weakQuota - reviewQuota;
+  const selected = [...weak.slice(0,weakQuota), ...fresh.slice(0,newQuota), ...review.slice(0,reviewQuota)];
+  return [...selected, ...weak.slice(weakQuota), ...fresh.slice(newQuota), ...review.slice(reviewQuota)];
 }
 
 export function prepareQuestion(question, random = Math.random) {
@@ -172,17 +360,19 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
   const due = question => isDue(items[question.id], answerCount, now);
   const verified = new Map();
   for (const question of bank) {
-    if (question.verified === true && !verified.has(question.id)) verified.set(question.id, question);
+    if (question.verified === true && (config.recall || question.options?.length === 4) && !verified.has(question.id)) verified.set(question.id, question);
   }
   let pool = shuffle(verified.values(), random);
+  if (Array.isArray(settings.ids)) {
+    const ids = new Set(settings.ids);
+    pool = pool.filter(q => ids.has(q.id));
+  }
   const wantedCategory = config.category ?? category;
   if (wantedCategory) pool = pool.filter(question => question.category === wantedCategory);
 
   switch (mode) {
     case 'exam': {
-      const illustrated = pool.find(question => question.image);
-      if (illustrated && !pool.slice(0,size).some(question => question.image))
-        pool = shuffle([illustrated,...pool.filter(question => question !== illustrated).slice(0,size-1)],random);
+      pool = balancedExam(pool, size, random);
       break;
     }
     case 'mastery': {
@@ -227,8 +417,11 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
     case 'unseen':
       pool = pool.filter(question => !items[question.id]?.attempts && !items[question.id]?.seen);
       break;
+    case 'destroy':
+      pool = practiceWithVariants(mistakeList(pool, progress, settings), pool, size, items);
+      break;
     case 'mistakes':
-      pool = pool.filter(question => items[question.id]?.errors > 0).sort((a, b) => Number(due(b)) - Number(due(a)));
+      pool = mistakeList(pool, progress, settings);
       break;
     case 'difficult':
       pool = pool.filter(question => question.difficulty === 'hard');
@@ -236,9 +429,12 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
     case 'favorites':
       pool = pool.filter(question => items[question.id]?.favorite);
       break;
-    case 'review':
-      pool = pool.filter(question => items[question.id]?.attempts).sort((a, b) => Number(due(b)) - Number(due(a)));
+    case 'review': {
+      const targets = pool.filter(q => items[q.id]?.attempts)
+        .sort((a,b) => Number(due(b)) - Number(due(a)) || Number(!items[b.id].variantId) - Number(!items[a.id].variantId));
+      pool = practiceWithVariants(targets, pool, size, items);
       break;
+    }
     case 'recall': {
       if (settings.daily) {
         const priority = question => 4 * Number(due(question)) +
@@ -247,8 +443,10 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
       }
       break;
     }
-    case 'weakExam':
-    case 'adaptive': {
+    case 'adaptive':
+      pool = adaptivePool(pool, items, size, due);
+      break;
+    case 'weakExam': {
       const weaknesses = new Map();
       for (const question of pool) {
         const item = items[question.id];
@@ -265,11 +463,7 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
         return 4 * Number(due(question)) + 2 * themeRate + Number(weakCategories.includes(question.category)) +
           (item?.attempts ? item.errors / item.attempts : 0);
       };
-      const studied = mode === 'adaptive' ? pool.filter(question => ['Усвоено', 'Хорошее знание'].includes(mastery(items[question.id], answerCount, now))) : [];
-      const reserve = studied.slice(0, Math.floor(size / 5));
-      const reservedIds = new Set(reserve.map(question => question.id));
-      pool = pool.filter(question => !reservedIds.has(question.id)).sort((a, b) => priority(b) - priority(a));
-      pool.splice(Math.max(0, size - reserve.length), 0, ...reserve);
+      pool.sort((a, b) => priority(b) - priority(a));
       break;
     }
   }
@@ -284,6 +478,9 @@ export function recordAnswer(progress, question, answer, { now = Date.now(), ela
     : (progress.items[question.id] = {});
   const dueBeforeAnswer = isDue(item, progress.answers, now);
   const correct = question.correct === answer;
+  const duration = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+  (progress.events ??= []).push({id: question.id, at: now, correct, category: question.category, visual: Boolean(question.image), elapsedMs: duration});
+  item.practiceRule = practiceRule(question);
   progress.answers++;
   for (const [id, scheduled] of Object.entries(progress.items)) {
     const others = scheduled.otherQuestions;
@@ -297,10 +494,15 @@ export function recordAnswer(progress, question, answer, { now = Date.now(), ela
   item.lastAnswer = question.options[answer] ?? null;
   item.lastAt = now;
   item.lastConfidence = null;
-  item.elapsedMs = (item.elapsedMs ?? 0) + (Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0);
+  item.elapsedMs = (item.elapsedMs ?? 0) + duration;
   item.correctDays ??= [];
 
   if (!correct) {
+    item.lastWrongAt = now;
+    item.lastWrongAnswer = item.lastAnswer;
+    item.reviewDays = [];
+    delete item.correctedAt;
+    delete item.variantId;
     item.lastReason = suggestedReason(question);
     const rule = progress.rules?.[ruleKey(question)];
     if (rule) rule.stage = 0;
@@ -315,10 +517,18 @@ export function recordAnswer(progress, question, answer, { now = Date.now(), ela
     }
     const day = practiceDay.format(now);
     if (!item.correctDays.includes(day)) item.correctDays.push(day);
+    const reviewDays = item.reviewDays ??= [];
+    if (!recall && !reviewDays.includes(day)) reviewDays.push(day);
+    for (const [id, related] of Object.entries(progress.items)) {
+      if (!recall && id !== question.id && related.practiceRule === item.practiceRule && related.attempts) {
+        related.variantId = question.id;
+        related.variantAt = now;
+      }
+    }
     if (item.stage != null) {
-      if (dueBeforeAnswer) {
-        const next = INTERVALS[item.stage] === 7 * DAY && now < FINAL_PREPARATION && now + 7 * DAY >= FINAL_PREPARATION
-          ? undefined : INTERVALS[item.stage];
+      if (dueBeforeAnswer && !recall) {
+        const next = INTERVALS[item.stage];
+        if (next == null && item.errors) item.correctedAt = now;
         item.dueAfter = null;
         delete item.otherQuestions;
         item.stage = next == null ? null : item.stage + 1;
@@ -410,7 +620,7 @@ export function normalizedQuestion(text) {
 
 export function safeImage(image) {
   return typeof image === 'string' && (
-    /^(?:scenes\/|diagram-)[a-z0-9_-]+\.svg$/i.test(image) ||
+    /^scenes\/[a-z0-9_-]+\.(?:svg|webp)$/i.test(image) || /^diagram-[a-z0-9_-]+\.svg$/i.test(image) ||
     (image.length <= 4_000_000 && /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i.test(image))
   );
 }
@@ -430,7 +640,7 @@ function validDate(date) {
     Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
 }
 
-export function validateImport(rows) {
+export function validateImport(rows, { allowLegacy = false } = {}) {
   const questions = [];
   const errors = [];
   if (!Array.isArray(rows)) return { questions, errors: ['Ожидается массив вопросов.'] };
@@ -453,6 +663,7 @@ export function validateImport(rows) {
       !Number.isInteger(row.correct) || row.correct < 0 || row.correct >= row.options.length) {
       return report('Укажите от 2 до 8 разных вариантов и индекс правильного ответа.');
     }
+    if (!allowLegacy && row.verified === true && row.options.length !== 4) return report('Для теста нужны ровно четыре разных варианта ответа.');
     if (!validText(row.explanation, 6000)) return report('Добавьте объяснение.');
     if ((row.source && !https(row.source)) || (row.ruleLink && !https(row.ruleLink)) || (row.rule && !validText(row.rule, 250))) return report('Используйте ссылки HTTPS.');
     if (row.image && !safeImage(row.image)) return report('Формат изображения или путь недопустим.');

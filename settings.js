@@ -1,7 +1,7 @@
 import { visionView, visionAction } from './vision.js'
 import { reminderView, reminderAction } from './reminder.js'
 import { validateImport, normalizedQuestion } from './engine.js'
-export const categories = ['Общие положения ПДД','Обязанности водителей','Дорожные знаки','Дополнительные таблички','Дорожная разметка','Светофоры','Регулировщик','Перекрёстки','Приоритет движения','Трамваи','Маневрирование','Перестроение','Обгон','Скоростные ограничения','Остановка и стоянка','Железнодорожные переезды','Автомагистрали','Жилые зоны','Буксировка','Перевозка пассажиров','Перевозка грузов','Технические неисправности','Световые приборы','Первая помощь','Безопасность движения','Числовые нормативы']
+export const categories = ['Общие положения ПДД','Обязанности водителей','Дорожные знаки','Дополнительные таблички','Дорожная разметка','Светофоры','Регулировщик','Перекрёстки','Приоритет движения','Трамваи','Маневрирование','Перестроение','Обгон','Скоростные ограничения','Остановка и стоянка','Железнодорожные переезды','Автомагистрали','Жилые зоны','Буксировка','Перевозка пассажиров','Перевозка грузов','Технические неисправности','Световые приборы','Первая помощь','Безопасность движения','Числовые нормативы','Пешеходы и пассажиры','Велосипеды и гужевой транспорт','Учебная езда']
 const pull = (name, data) => {
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   const a=document.createElement('a')
@@ -80,6 +80,7 @@ function editor(q,context,{draftIndex}={}) {
         if(!imageTypes.includes(file.type)||file.size>2_800_000)throw new Error('Выберите PNG, JPEG, WebP или GIF до 2,8 МБ.')
         image=await asData(file)
       }
+      if(entries.has('verified') && row.options.split(/\r?\n/).filter(line=>line.trim()).length!==4)throw new Error('Для теста нужны ровно четыре варианта ответа.')
       if(draftIndex!==undefined&&entries.has('verified')){
         const ruleURL=URL.canParse(row.ruleLink)?new URL(row.ruleLink):null
         if(!ruleURL||ruleURL.protocol!=='https:'||!['adilet.zan.kz','old.adilet.zan.kz','law.gov.kz','www.gov.kz','gov.kz'].includes(ruleURL.hostname)){
@@ -106,9 +107,10 @@ function validProfile(profile) {
   const progress=profile.progress
   if(!isObject(progress)||!isObject(progress.items)||!Array.isArray(progress.history)||!Number.isInteger(progress.answers)||progress.answers<0)return false
   if(Object.keys(progress.items).some(id=>!/^[-a-z0-9_]{1,80}$/i.test(id)||Object.hasOwn(Object.prototype,id)||!isObject(progress.items[id])))return false
+  if(progress.events!==undefined && (!Array.isArray(progress.events)||progress.events.some(e=>!isObject(e)||typeof e.id!=='string'||!Number.isFinite(e.at)||Math.abs(e.at)>8.64e15||typeof e.correct!=='boolean'||!Number.isFinite(e.elapsedMs)||e.elapsedMs<0)))return false
   if(profile.materials.some(m=>!isObject(m)||typeof m.name!=='string'||(m.image?!limitedImage(m.image):typeof m.text!=='string')))return false
-  if(profile.hidden.some(id=>typeof id!=='string')||validateImport(profile.custom).errors.length)return false
-  return progress.history.every(entry=>isObject(entry)&&Number.isInteger(entry.score)&&entry.score>=0&&entry.score<=40&&entry.total===40&&Number.isFinite(entry.at)&&Array.isArray(entry.details)&&entry.details.every(d=>d?.q&&validateImport([d.q]).errors.length===0))
+  if(profile.hidden.some(id=>typeof id!=='string')||validateImport(profile.custom,{allowLegacy:true}).errors.length)return false
+  return progress.history.every(entry=>isObject(entry)&&Number.isInteger(entry.score)&&entry.score>=0&&entry.score<=40&&entry.total===40&&Number.isFinite(entry.at)&&Array.isArray(entry.details)&&entry.details.every(d=>d?.q&&validateImport([d.q],{allowLegacy:true}).errors.length===0))
 }
 let pendingRestore
 export async function settingsAction(action,value,ctx) {
@@ -183,3 +185,5 @@ document.addEventListener('input',event=>{
   const term=event.target.value.trim().toLocaleLowerCase('ru')
   document.querySelectorAll('[data-qrow]').forEach(row=>row.hidden=!row.textContent.toLocaleLowerCase('ru').includes(term))
 })
+
+

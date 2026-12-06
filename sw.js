@@ -1,13 +1,14 @@
-const CACHE='pdd40-v3'
-const shell=['./','index.html','style.css','app.js','engine.js','storage.js','settings.js','vision.js','reminder.js','questions.json','visual.json','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png']
+const CACHE='pdd40-v4'
+const shell=['./','index.html','style.css','app.js','engine.js','storage.js','settings.js','vision.js','analytics.js','session-upgrade.js','illustrations.json','reminder.js','questions.json','visual.json','manifest.webmanifest','icon.svg','icon-192.png','icon-512.png']
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(CACHE)
     try{
       await cache.addAll(shell)
       const banks=await Promise.all(['questions.json','visual.json'].map(async path=>(await cache.match(path)).json()))
-      const scenes=[...new Set(banks.flat().map(q=>q.image).filter(path=>typeof path==='string'&&/^diagram-[a-z0-9_-]+\.svg$/i.test(path)))]
-      await cache.addAll(scenes)
+      const illustrations=await (await cache.match("illustrations.json")).json()
+      const scenes=[...new Set([...banks.flat().map(q=>q.image),...Object.values(illustrations)].filter(path=>typeof path==='string'&&/^scenes\/[a-z0-9_-]+\.(?:svg|webp)$/i.test(path)))]
+      await cache.addAll(scenes.concat(["diagram-closed-rail.svg", "diagram-green-left.svg", "diagram-merge-together.svg", "diagram-obstacle-flat.svg", "diagram-obstacle-hill.svg", "diagram-officer-front.svg", "diagram-officer-overrides.svg", "diagram-officer-side.svg", "diagram-posted-limit.svg", "diagram-queue-at-green.svg", "diagram-rail-queue.svg", "diagram-rail-stop-line.svg", "diagram-red-at-line.svg", "diagram-red-right-section.svg", "diagram-right-priority.svg", "diagram-stop-empty.svg", "diagram-supp-green-pedestrian.svg", "diagram-supp-parking-scope.svg", "diagram-supp-return-overtake.svg", "diagram-supp-reversible-cross.svg", "diagram-supp-scope-end.svg", "diagram-supp-temporary-speed.svg", "diagram-supp-traffic-island.svg", "diagram-supp-yellow-parking.svg", "diagram-tram-left.svg", "diagram-turn-on-equal.svg", "diagram-yield-empty.svg"]))
       await self.skipWaiting()
     }catch(error){
       await caches.delete(CACHE)
