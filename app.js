@@ -241,6 +241,18 @@ function start(mode,settings={}) {
 }
 function begin(mode, settings) {
   let questions=selectQuestions(bank(),mode,state.progress,settings)
+  if (MODES[mode]?.exam && questions.length) {
+    const previous = state.progress.history
+      .filter(item => item.exam && Array.isArray(item.details))
+      .slice(-3)
+      .map(item => item.details.map(detail => detail.q.id))
+    const sameOrder = ids => previous.some(order => order.length === ids.length && order.every((id,index) => id === ids[index]))
+    let attempts = 0
+    while (sameOrder(questions.map(question => question.id)) && attempts < 8) {
+      questions = selectQuestions(bank(),mode,state.progress,settings)
+      attempts++
+    }
+  }
   if (!questions.length && mode==="review" && dateKey()===examDay()) questions=selectQuestions(bank(),"quick",state.progress,settings)
   if (!questions.length && settings.daily && ['retention','mistakes'].includes(mode)) {
     mode='recall'
