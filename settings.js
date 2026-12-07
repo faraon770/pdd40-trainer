@@ -18,7 +18,7 @@ export function settingsView(ctx) {
     '<section class="card"><h2>База вопросов</h2><p>'+bank.length+' заданий · '+verified+' проверенных · '+bank.filter(q=>q.image).length+' со схемами или изображениями</p>'+
     '<div class="actions">'+button('Добавить вопрос','db-edit','','primary')+button('Импорт JSON','db-import')+button('Экспорт JSON','db-export')+button('Проверить базу','db-audit')+'</div>'+
     '<label for="db-search">Найти вопрос</label><input id="db-search" type="search" placeholder="Текст или категория" style="width:100%;margin:7px 0">'+
-    '<div class="scroll"><table><thead><tr><th>Вопрос</th><th>Категория</th><th>Правка</th></tr></thead><tbody>'+bank.map(q=>'<tr data-qrow><td>'+esc(q.text)+(q.verified?'':' <small class="muted">Черновик</small>')+'</td><td>'+esc(q.category)+'</td><td>'+button('Изменить','db-edit',q.id)+'</td></tr>').join('')+'</tbody></table></div></section>'+
+    '<div class="scroll"><table><thead><tr><th>Вопрос</th><th>Категория</th><th>Правка</th></tr></thead><tbody>'+bank.map(q=>'<tr data-qrow><td>'+esc(q.text)+(q.verified?'':q.id.startsWith('archive-r')?' <small class="muted">Архив</small>':' <small class="muted">Черновик</small>')+'</td><td>'+esc(q.category)+'</td><td>'+button('Изменить','db-edit',q.id)+'</td></tr>').join('')+'</tbody></table></div></section>'+
     '<div class="board"><section class="card"><h2>Материалы для разбора</h2><p>Добавьте скриншот, изображение или файл субтитров. Материалы можно открыть и перенести сведения в карточку вопроса.</p>'+
     '<div class="actions">'+button('Добавить материалы','db-material')+'</div>'+state.materials.map((material,i)=>'<div class="topic-row">'+esc(material.name)+button('Открыть','db-open',i)+button('Убрать','db-material-confirm',i)+'</div>').join('')+'</section>'+
     '<section class="card"><h2>Резервная копия</h2><p>Скачайте историю, список повторений, план и добавленные учебные материалы. Копию можно перенести в Safari.</p><div class="actions">'+button('Скачать копию','db-backup')+button('Загрузить копию','db-restore')+'</div></section></div>'
@@ -88,7 +88,7 @@ function editor(q,context,{draftIndex}={}) {
         }
         row.source ||= row.ruleLink
       }
-      const {questions,errors}=validateImport([{...row,id,image,options:row.options.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),correct:Number(row.correct)-1,verified:entries.has('verified'),shuffle:entries.has('shuffle')}])
+      const {questions,errors}=validateImport([{...row,id,image,scene:q?.scene,options:row.options.split(/\r?\n/).map(x=>x.trim()).filter(Boolean),correct:Number(row.correct)-1,verified:entries.has('verified'),shuffle:entries.has('shuffle')}])
       if(errors.length)throw new Error(errors[0])
       if(context.bank.some(item=>item.id!==id&&normalizedQuestion(item.text)===normalizedQuestion(row.text)))throw new Error('В базе уже есть вопрос с таким текстом.')
       state.custom=state.custom.filter(item=>item.id!==id).concat(questions)

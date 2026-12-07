@@ -1,6 +1,9 @@
+import { validScene } from './scene-data.js'
 export const EXAM = Object.freeze({ size: 40, minutes: 40, pass: 32, target: 37 });
 
 export const MODES = Object.freeze({
+  archive: {label:'Вопросы из вашего архива',size:15},
+  animated: {label:'Дорожные ситуации 3D', size:10},
   exam: { label: 'Полноценный экзамен', size: 40, exam: true },
   visual: { label: 'Экзамен с изображениями', size: 40, exam: true },
   topic: { label: 'Тренировка по темам', size: 20 },
@@ -234,7 +237,7 @@ export function mistakeList(bank, progress, {filter = 'all', category, now = Dat
   };
   const result = bank.filter(q => {
     const item = items[q.id];
-    if (!q.verified || !item?.errors || (category && q.category !== category)) return false;
+    if ((!q.verified && !(/^archive-r\d{2}-q\d{2}$/.test(q.id)&&!q.reviewOnly)) || !item?.errors || (category && q.category !== category)) return false;
     if (filter === 'corrected') return isCorrected(item);
     if (filter === 'mastered') return mastery(item, progress.answers, now) === 'Усвоено';
     if (isCorrected(item)) return false;
@@ -360,7 +363,9 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
   const due = question => isDue(items[question.id], answerCount, now);
   const verified = new Map();
   for (const question of bank) {
-    if (question.verified === true && (config.recall || question.options?.length === 4) && !verified.has(question.id)) verified.set(question.id, question);
+    const archiveItem=/^archive-r\d{2}-q\d{2}$/.test(question.id)&&!question.reviewOnly
+    const available=mode==='archive'?archiveItem:question.verified===true||(archiveItem && ['mistakes','destroy','favorites'].includes(mode))
+    if (available && (config.recall || question.options?.length === 4) && !verified.has(question.id)) verified.set(question.id, question);
   }
   let pool = shuffle(verified.values(), random);
   if (Array.isArray(settings.ids)) {
@@ -379,6 +384,12 @@ export function selectQuestions(bank, mode, progress = {}, settings = {}) {
       const next = nextMastery(pool, progress, now);
       return next ? [{ ...prepareQuestion(next.question, random), masteryStage: next.stage }] : [];
     }
+    case 'archive':
+      pool.sort((a,b)=>(items[a.id]?.attempts||0)-(items[b.id]?.attempts||0));
+      break;
+    case 'animated':
+      pool = pool.filter(q=>q.scene).sort((a,b)=>(items[a.id]?.attempts||0)-(items[b.id]?.attempts||0));
+      break;
     case 'visualPractice':
       pool = pool.filter(question => question.image);
       break;
@@ -666,6 +677,7 @@ export function validateImport(rows, { allowLegacy = false } = {}) {
     if (!allowLegacy && row.verified === true && row.options.length !== 4) return report('Для теста нужны ровно четыре разных варианта ответа.');
     if (!validText(row.explanation, 6000)) return report('Добавьте объяснение.');
     if ((row.source && !https(row.source)) || (row.ruleLink && !https(row.ruleLink)) || (row.rule && !validText(row.rule, 250))) return report('Используйте ссылки HTTPS.');
+    if (row.scene && !validScene(row.scene)) return report('Некорректная дорожная сцена.');
     if (row.image && !safeImage(row.image)) return report('Формат изображения или путь недопустим.');
     if (row.checked && !validDate(row.checked)) return report('Некорректная дата проверки.');
     if (row.verified === true && (!row.source || !row.rule || !row.checked)) {
@@ -680,6 +692,8 @@ export function validateImport(rows, { allowLegacy = false } = {}) {
       id, text: row.text.trim(), category: row.category.trim(), difficulty,
       options: row.options.map(option => option.trim()), correct, explanation: row.explanation.trim(),
       source: row.source ?? '', rule: row.rule ?? '', ruleLink: row.ruleLink ?? '', checked: row.checked ?? '', verified: row.verified === true,
+      ...(row.reviewOnly === true ? {reviewOnly:true} : {}),
+      ...(row.scene ? {scene:row.scene} : {}),
       ...(row.image ? { image: row.image } : {}),
       ...(validText(row.imageAlt, 1000) ? { imageAlt: row.imageAlt.trim() } : {}),
       ...(row.shuffle === false ? { shuffle: false } : {}),

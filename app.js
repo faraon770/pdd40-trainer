@@ -82,6 +82,24 @@ function save() {
 function bank() {
   return original.filter(q=>!state.hidden.includes(q.id) && !state.custom.some(item=>item.id===q.id)).concat(state.custom)
 }
+let player, reviewScenes=[]
+function closePlayer(){
+  player?.dispose?.()
+  player=null
+}
+async function playRoad(host,q,reveal){
+  closePlayer()
+  const ticket=player={host,q,reveal}
+  try{
+    const {mountPlayer}=await import('./player3d.js')
+    if(player!==ticket||!host.isConnected)return
+    ticket.dispose=mountPlayer(host,q,reveal)
+  }catch(error){
+    if(player!==ticket)return
+    host.innerHTML='<p>3D недоступно. Показан кадр условия.</p>'+staticFigure(q)
+  }
+}
+modal.addEventListener('close',()=>{if(player && modal.contains(player.host))closePlayer()})
 function render() {
   const page = route()
   document.querySelector('#section').textContent = routes[page] || (page === 'run' ? 'Тренировка' : 'Результат')
@@ -90,7 +108,16 @@ function render() {
     else link.removeAttribute('aria-current')
   })
   const views = {home,tests,errors,stats,settings:()=>settingsView(ctx()),run:sessionView,result:resultView}
+  reviewScenes=[]
   main.innerHTML = (views[page] || home)()
+  const host=main.querySelector('[data-scene]')
+  if(host){
+    const q=state.active.questions[state.active.index]
+    const reveal=host.dataset.scene==='solution'
+    if(player?.q===q && player.reveal===reveal)host.replaceWith(player.host)
+    else playRoad(host,q,reveal)
+    main.querySelector('.pagination [aria-current]')?.scrollIntoView({block:'nearest',inline:'center'})
+  }else if(player&&!modal.contains(player.host))closePlayer()
   tick()
 }
 function overview() {
@@ -124,7 +151,7 @@ function home() {
   const recommendations = (weak.length ? weak : WEAK_CATEGORIES).slice(0,4)
   const count = bank().filter(q=>q.verified).length
   return head('Личный кабинет','Теория вождения · Казахстан')+
-    '<section class="hero"><div class="eyebrow">Экзамен · '+esc(examDay()||'дата не указана')+'</div><h2>'+(examDay()?(days?'До экзамена — '+days+' дн.':day === examDay()?'Сегодня экзамен':'Дата экзамена прошла'):'Подготовка к экзамену')+'</h2><p>Цель — пять разных экзаменов подряд с результатом от 37 из 40.</p><div class="actions">'+button('Что мне сейчас делать?','instructor','','primary')+button('Начать персональную тренировку','start','adaptive','quiet')+button('Быстрая тренировка','start','quick','quiet')+button('Начать экзамен','start','exam','quiet')+resume()+'</div></section>'+
+    '<section class="hero"><div class="eyebrow">Экзамен · '+esc(examDay()||'дата не указана')+'</div><h2>'+(examDay()?(days?'До экзамена — '+days+' дн.':day === examDay()?'Сегодня экзамен':'Дата экзамена прошла'):'Подготовка к экзамену')+'</h2><p>Цель — пять разных экзаменов подряд с результатом от 37 из 40.</p><div class="actions">'+button('Что мне сейчас делать?','instructor','','primary')+button('Начать персональную тренировку','start','adaptive','quiet')+button('Мои вопросы с иллюстрациями','archive-menu','','quiet')+button('Дорожные ситуации 3D','start','animated','quiet')+button('Быстрая тренировка','start','quick','quiet')+button('Начать экзамен','start','exam','quiet')+resume()+'</div></section>'+
     dashboard()+
     '<div class="board"><section class="card"><div class="panel-title"><h2>План на сегодня</h2><span class="muted">'+esc(day.slice(8)+'.'+day.slice(5,7))+'</span></div>'+
     (examDay() && day>examDay()?'<p class="empty">Период подготовки завершён. Тренировки доступны в разделе «Тесты».</p>':planSummary(day)+schedule(day).map(([time,label,desc],i)=>'<div class="plan-row"><input id="plan-'+i+'" type="checkbox" disabled '+(state.plan[day]?.[i]?'checked':'')+'><label for="plan-'+i+'"><strong>'+label+'</strong><small>'+desc+'</small></label><time>'+time+'</time>'+button('Начать','plan',i)+'</div>').join(''))+
@@ -167,6 +194,11 @@ function errors(){
     }).join('')+(rows.length?'':'<p>В этой группе пока нет вопросов.</p>')+'</section>'
 }
 function figure(q){
+  if(!q.scene)return staticFigure(q)
+  const index=reviewScenes.push(q)-1
+  return staticFigure(q)+button('Посмотреть разбор в 3D','road-review',index)
+}
+function staticFigure(q){
   return q.image?'<button class="fig" data-action="zoom" aria-label="Увеличить изображение"><img loading="lazy" src="'+esc(q.image)+'" alt="'+esc(q.imageAlt||'Иллюстрация к заданию')+'"></button>':''
 }
 function stats() {
@@ -237,15 +269,16 @@ function sessionView() {
   const stage=q.masteryStage
   const recall=mode.recall || stage===2
   const heading=stage==null ? 'Вопрос '+(s.index+1)+' / '+s.questions.length : 'Этап '+(stage+1)+' / 5 · '+MASTERY_STAGES[stage]
-  const image=figure(q)
+  const reveal=!mode.exam && (locked||s.shown[s.index]||stage===0)
+  const image=q.scene?'<div class="road" data-scene="'+(reveal?'solution':'intro')+'">Загрузка 3D…</div>':staticFigure(q)
   if(stage===0)return '<section class="session">'+head(heading,mode.label)+'<article class="card question"><p class="eyebrow muted">'+esc(q.category)+'</p><h2>'+esc(q.text)+'</h2>'+image+explain(q)+'<div class="actions">'+button('Перейти к проверке','mastery-understood','','primary')+'</div></article></section>'
   const prompt=s.mode==='explain'||stage===2?'<label>Сформулируйте правило своими словами<textarea rows="3" data-recall-draft>'+esc(s.drafts?.[s.index])+'</textarea></label>':
     s.mode==='findError'?'<p class="muted">Определите, соблюдает ли водитель правила в показанной ситуации.</p>':''
   const contrast=s.mode==='similar'&&locked?s.questions.find(item=>item.category===q.category && ruleKey(item)!==ruleKey(q)):null
   return '<section class="session"><div class="session-top"><div><span class="eyebrow muted">'+esc(mode.label)+'</span><h1>'+heading+'</h1></div>'+(mode.exam?'<time class="timer" id="clock" aria-label="Оставшееся время"></time>':'')+'</div>'+
   '<div class="pagination" aria-label="Вопросы">'+s.questions.map((item,i)=>'<button data-action="goto" data-value="'+i+'" '+(i===s.index?'aria-current="true" ':'')+'class="'+(Object.hasOwn(s.answers,i)?'answered':'')+'" aria-label="Вопрос '+(i+1)+(s.marked[i]?', отмечен':'')+'">'+(i+1)+(s.marked[i]?'·':'')+'</button>').join('')+'</div>'+
-  '<article class="card question"><p class="eyebrow muted">'+esc(q.category)+'</p><h2>'+esc(q.text)+'</h2>'+
-  image+prompt+
+  '<article class="card question"><p class="eyebrow muted">'+esc(q.category)+'</p>'+(q.scene?image:'')+'<h2>'+esc(q.text)+'</h2>'+
+  (q.scene?'':image)+prompt+
   (recall?(s.shown[s.index]?explain(q)+(!locked?'<div class="actions">'+button('Вспомнил верно','answer',q.correct,'primary')+button('Ошибся','answer',-1)+'</div>':''):button('Показать ответ','reveal','','primary')):
   '<div class="options">'+q.options.map((option,i)=>'<button class="option '+(locked&&i===q.correct?'good':locked&&i===selected?'bad':'')+'" data-action="answer" data-value="'+i+'" aria-pressed="'+(selected===i)+'" '+(locked?'disabled':'')+'><span>'+String.fromCharCode(65+i)+'</span>'+esc(option)+'</button>').join('')+'</div>'+
   (locked?'<div class="'+(selected===q.correct?'good':'bad')+'">'+(selected===q.correct?'Верно':'Ошибка')+'</div>'+explain(q):''))+
@@ -324,9 +357,23 @@ document.addEventListener('click',async event=>{
   const s=state.active
   const q=s?.questions[s.index]
   if(action.startsWith('db-')){await settingsAction(action,value,ctx());return}
+  if(action==='road-review'){
+    const review=reviewScenes[Number(value)]
+    showModal('<div class="road"></div>'+explain(review))
+    return playRoad(modalBody.querySelector('.road'),review,true)
+  }
   if(action==='zoom'){const img=target.querySelector('img');return showModal(button('Увеличить ×2','zoom-scale')+'<div class="zoom-box"><img class="zoom" src="'+esc(img.src)+'" alt="'+esc(img.alt)+'"></div>')}
   if(action==='zoom-scale'){const box=modalBody.querySelector('.zoom-box');const enlarged=box.classList.toggle('enlarged');target.textContent=enlarged?'Уменьшить':'Увеличить ×2';target.setAttribute('aria-pressed',enlarged);return}
   if(action==='error-run'){const filter=value==='selected'?errorGroup:value;const category=value==='selected'?errorTopic||undefined:undefined;const ids=mistakeList(bank(),state.progress,{filter,category}).map(q=>q.id);if(!ids.length)return notify('В этой группе пока нет вопросов.');return start('mistakes',{filter,category,ids,size:['recent','hard'].includes(value)?Math.min(10,ids.length):ids.length})}
+  if(action==='archive-menu'||action==='start'&&value==='archive'){
+    const all=bank().filter(q=>/^archive-r\d{2}-q\d{2}$/.test(q.id))
+    const disputed=all.filter(q=>q.reviewOnly)
+    return showModal('<h2>Мои вопросы с иллюстрациями</h2><p>'+all.length+' карточек. Ответы взяты из вашего архива.</p><div class="actions">'+button('Все разделы','archive-run','all','primary')+Array.from({length:8},(_,i)=>button('Раздел '+(i+1),'archive-run',String(i+1))).join('')+'</div><h3>Требуют сверки · '+disputed.length+'</h3>'+disputed.map(q=>'<details><summary>'+esc(q.text)+'</summary>'+staticFigure(q)+explain(q)+'</details>').join(''))
+  }
+  if(action==='archive-run'){
+    modal.close()
+    return start('archive',value==='all'?{}:{ids:bank().filter(q=>q.id.startsWith('archive-r'+value.padStart(2,'0')+'-')).map(q=>q.id)})
+  }
   if(action==='start')return start(value)
   if(action==='instructor'){
     const next=nextAppointment(dateKey())
@@ -368,7 +415,7 @@ document.addEventListener('click',async event=>{
       const correct=recordAnswer(state.progress,q,response,{elapsedMs,selfMiss:response===null,recall:MODES[s.mode].recall || q.masteryStage===2})
       if(q.masteryStage!=null && correct)advanceMastery(state.progress,q,q.masteryStage)
       if(!correct)((s.feedback ||= {})[s.index] ||= {}).reason=state.progress.items[q.id].lastReason
-      if(!MODES[s.mode].exam && s.mode!=='destroy' && s.mode!=='mastery' && !s.planSlot){
+      if(!MODES[s.mode].exam && s.mode!=='archive' && s.mode!=='animated' && s.mode!=='destroy' && s.mode!=='mastery' && !s.planSlot){
         const pending=s.questions.slice(s.index+1)
         const ready=bank().find(item=>{
           const progress=state.progress.items[item.id]
@@ -385,7 +432,7 @@ document.addEventListener('click',async event=>{
   }
   save()
   render()
-  if(action==='goto')main.querySelector('.question h2')?.scrollIntoView({block:'nearest'})
+  if(action==='goto')(main.querySelector('.road')||main.querySelector('.question h2'))?.scrollIntoView({block:'nearest'})
   if(action==='answer'||action==='goto')main.querySelector('.question h2')?.setAttribute('tabindex','-1')
   if(action==='answer'||action==='goto')main.querySelector('.question h2')?.focus({preventScroll:true})
 })
@@ -450,8 +497,8 @@ async function init() {
     if(!response.ok)throw new Error('Не удалось загрузить '+path)
     return response.json()
   }
-  const [text,visual,saved,illustrations]=await Promise.all([fetchBank('questions.json'),fetchBank('visual.json'),loadState(),fetchBank('illustrations.json')])
-  const parsed=validateImport([...text,...visual].map(q=>({...q,image:illustrations[q.id]||q.image,ruleLink:q.ruleLink||q.ruleUrl||q.source})))
+  const [text,visual,saved,illustrations,animated,archive]=await Promise.all([fetchBank('questions.json'),fetchBank('visual.json'),loadState(),fetchBank('illustrations.json'),fetchBank('animated.json'),fetchBank('archive.json')])
+  const parsed=validateImport([...text,...visual,...animated,...archive].map(q=>({...q,image:illustrations[q.id]||q.image,ruleLink:q.ruleLink||q.ruleUrl||q.source})))
   if(parsed.errors.length)throw new Error(parsed.errors.join(' '))
   original=parsed.questions
   state=saved || {progress:newProgress(),custom:[],hidden:[],plan:{},materials:[],active:null}
